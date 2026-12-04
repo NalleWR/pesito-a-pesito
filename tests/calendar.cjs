@@ -26,6 +26,7 @@ data={accounts:[a,b],transactions:[{id:'paid',account:'a',type:'Transfer',direct
 currentAccount='b';
 const before=JSON.stringify(data);
 assert.deepEqual(calendarPayments().map(({title,cents})=>[title,cents]),[['Fictional couch',3000],['Fictional couch',2200],['Fictional books',3800]]);
+assert.ok(calendarPayments({month:'2099-01'}).some(r=>r.kind==='installment'&&r.date==='2099-01-31'&&r.paid&&r.cents===5000));
 assert.equal(currentAccount,'b');
 assert.equal(JSON.stringify(data),before);
 assert.equal(planRemaining(b.plans[0]),3800);
@@ -65,5 +66,38 @@ assert.equal(normalize(JSON.parse(localStorage.getItem(DATA_KEY))).calendarRemin
 assert.equal(balance(account('a')),18000);
 assert.equal(data.transactions.length,1);
 console.log('Passed: month-end clamping, independent occurrence amounts and paid flags, Agenda, ending recurrence and JSON round trip.');
+const estimates={...series,estimated:true,overrides:{
+ '2027-01-31':{cents:7930,paid:true,estimated:false},
+ '2027-03-31':{cents:8020,paid:false,estimated:false}
+}};
+const changed=editMonthlyReminder(estimates,'2027-02-28',{cents:9450,estimated:true,paid:false,future:true});
+assert.ok(validCalendarReminder(changed));
+assert.equal(reminderOccurrence(changed,'2026-12-31').cents,7950);
+assert.equal(reminderOccurrence(changed,'2027-01-31').cents,7930);
+assert.equal(reminderOccurrence(changed,'2027-01-31').paid,true);
+assert.equal(reminderOccurrence(changed,'2027-02-28').cents,9450);
+assert.equal(reminderOccurrence(changed,'2027-03-31').cents,8020);
+assert.equal(reminderOccurrence(changed,'2027-04-30').cents,9450);
+const confirmed=editMonthlyReminder(changed,'2027-02-28',{cents:9300,estimated:false,paid:true,future:false});
+assert.deepEqual([reminderOccurrence(confirmed,'2027-02-28').cents,reminderOccurrence(confirmed,'2027-02-28').estimated],[9300,false]);
+assert.equal(reminderOccurrence(confirmed,'2027-04-30').estimated,true);
+assert.ok(saveCalendarReminders([confirmed,
+ {...row,id:'today',date:'2027-02-25',cents:1000},
+ {...row,id:'last-day',date:'2027-03-03',cents:2000,estimated:true},
+ {...row,id:'outside',date:'2027-03-04',cents:5000},
+ {...row,id:'overdue',date:'2027-02-24',cents:6000}
+]));
+const week=calendarUpcomingWeek('2027-02-25');
+assert.deepEqual(week.rows.map(r=>r.id),['today','last-day']);
+assert.equal(week.cents,3000);
+assert.equal(week.estimated,true);
+assert.deepEqual(calendarUpcomingWeek('2026-12-27').rows.map(r=>r.date),['2026-12-31']);
+assert.ok(normalize(JSON.parse(localStorage.getItem(DATA_KEY))).calendarReminders[0].changes['2027-02-28'].estimated);
+calendarMode='month';calendarDate='2027-02-28';
+assert.ok(calendarView().includes('1 paid'));
+assert.ok(calendarView().includes('calendar-check'));
+assert.equal(data.transactions.length,1);
+assert.equal(balance(account('a')),18000);
+console.log('Passed: estimated and confirmed amounts, one-bill and future edits, paid history, seven-day boundaries, no ledger changes.');
 console.log('Passed: multi-account installments, early/partial payments, final amounts, valid dates, backup compatibility and calendar-only reminders.');
 `,context);

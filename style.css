@@ -818,3 +818,16 @@ html,body{min-height:100%;background:#F0DCE3}
 .calendar-paid{display:flex;align-items:center;gap:6px;min-height:34px}
 .calendar-form-error{color:#8a1541;font-size:12px;line-height:1.4}
 .calendar-form-footer [type="submit"]{margin-left:auto}
+.calendar-week-card{padding:12px 14px}
+.calendar-week-total{display:flex;gap:8px;align-items:baseline;justify-content:space-between;color:var(--cal-green)}
+.calendar-week-total h2{margin:0}
+.calendar-week-total>strong{font-size:17px;flex-shrink:0}
+.calendar-week-card ul{list-style:none;margin:7px 0 0;padding:0}
+.calendar-week-card li{display:flex;gap:10px;align-items:baseline;justify-content:space-between;padding:5px 0;border-top:1px solid var(--cal-line)}
+.calendar-week-card li>span{min-width:0;overflow-wrap:anywhere}
+.calendar-week-card li strong{color:var(--cal-green);white-space:nowrap}
+.calendar-week-estimate{font-size:11px;color:#715a52;margin:4px 0}
+.calendar-day-markers{position:absolute;left:0;right:0;bottom:2px;height:9px;display:flex;gap:3px;align-items:center;justify-content:center}
+.calendar-day-markers .calendar-dot{position:static;flex:none}
+.calendar-check{color:var(--cal-green);font-size:10px;font-weight:800;line-height:1}
+.calendar-paid input{accent-color:#852d48}

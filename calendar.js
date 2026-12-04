@@ -19,23 +19,55 @@ function validCalendarReminder(row) {
  if (!row || typeof row.id !== 'string' || !row.id || typeof row.title !== 'string' ||
      !row.title.trim() || row.title.length > 80 || !calendarDateValid(row.date) ||
      !validReminderCents(row.cents) || typeof row.paid !== 'boolean') return false;
- if (row.repeat === undefined) return row.overrides === undefined && row.endsOn === undefined;
+ if (row.estimated !== undefined && typeof row.estimated !== 'boolean') return false;
+ if (row.repeat === undefined) return row.overrides === undefined && row.changes === undefined && row.endsOn === undefined;
  if (row.repeat !== 'monthly' || row.paid || !row.overrides || typeof row.overrides !== 'object' || Array.isArray(row.overrides)) return false;
  if (row.endsOn !== undefined && (!calendarDateValid(row.endsOn) || monthlyReminderDate(row,row.endsOn.slice(0,7)) !== row.endsOn)) return false;
- return Object.entries(row.overrides).every(([date,entry]) =>
-  calendarDateValid(date) && monthlyReminderDate(row,date.slice(0,7),false) === date &&
-  entry && validReminderCents(entry.cents) && typeof entry.paid === 'boolean');
+ if (row.changes !== undefined && (!row.changes || typeof row.changes !== 'object' || Array.isArray(row.changes))) return false;
+ const validEntry = (date,entry) => calendarDateValid(date) && monthlyReminderDate(row,date.slice(0,7),false) === date &&
+  entry && validReminderCents(entry.cents) && (entry.estimated === undefined || typeof entry.estimated === 'boolean');
+ return Object.entries(row.overrides).every(([date,entry]) => validEntry(date,entry) && typeof entry.paid === 'boolean') &&
+  Object.entries(row.changes||{}).every(([date,entry]) => validEntry(date,entry));
+}
+
+function reminderDefault(row,date) {
+ const changes=row.changes||{};
+ const last=Object.keys(changes).filter(start=>start<=date).sort().at(-1);
+ return last ? changes[last] : {cents:row.cents,estimated:!!row.estimated};
 }
 
 function reminderOccurrence(row,date) {
  const override = row.overrides[date];
- return {id:row.id,title:row.title,date,cents:override?.cents ?? row.cents,paid:override?.paid ?? false,repeat:'monthly',kind:'reminder'};
+ const amount = override || reminderDefault(row,date);
+ return {id:row.id,title:row.title,date,cents:amount.cents,estimated:!!amount.estimated,paid:override?.paid ?? false,repeat:'monthly',kind:'reminder'};
 }
 
-function monthlyReminderOccurrences(row,month,today) {
+function editMonthlyReminder(row,date,{cents,estimated,paid,future}) {
+ const overrides={...row.overrides};
+ let updated={...row,overrides};
+ if (future) {
+  // Change the default from this date onward without rewriting individual edits or paid records.
+  const earlier=Object.entries(row.changes||{}).filter(([start])=>start<date);
+  updated={...updated,changes:Object.fromEntries([...earlier,[date,{cents,estimated}]])};
+ }
+ const defaults=reminderDefault(updated,date);
+ if (!paid && cents===defaults.cents && estimated===!!defaults.estimated) delete overrides[date];
+ else overrides[date]={cents,estimated,paid};
+ return updated;
+}
+
+function monthlyReminderOccurrences(row,month,today,until) {
  if (month) {
   const date=monthlyReminderDate(row,month);
   return date ? [reminderOccurrence(row,date)] : [];
+ }
+ if (until) {
+  const result=[];
+  for (let m=today.slice(0,7); calendarMonthValid(m) && m<=until.slice(0,7); m=shiftMonth(m,1)) {
+   const date=monthlyReminderDate(row,m);
+   if (date && today<=date && date<until) result.push(reminderOccurrence(row,date));
+  }
+  return result;
  }
  // Agenda shows all unpaid dates through today, plus the next unpaid date.
  // Month view can reveal any later occurrence without storing an endless series.
@@ -51,9 +83,9 @@ function monthlyReminderOccurrences(row,month,today) {
  return result;
 }
 
-function calendarPayments({month=null,today=now()}={}) {
+function calendarPayments({month=null,today=now(),until=null}={}) {
  const reminders = (data.calendarReminders || []).flatMap(row => row.repeat === 'monthly'
-  ? monthlyReminderOccurrences(row,month,today) : [{...row,kind:'reminder'}]);
+  ? monthlyReminderOccurrences(row,month,today,until) : [{...row,kind:'reminder'}]);
  const installments = [];
  for (const debt of active()) {
   if (debt.group !== 'Debts' || debt.debtKind !== 'installment' || !Array.isArray(debt.plans)) continue;
@@ -62,7 +94,9 @@ function calendarPayments({month=null,today=now()}={}) {
    for (const row of plan.schedule) {
     if (!calendarDateValid(row?.date) || !Number.isSafeInteger(row.cents)) continue;
     const cents = row.cents - planPaid(plan, row, debt.id);
-    if (cents > 0) installments.push({date:row.date, cents, title:plan.name || debt.name, account:debt.name, kind:'installment', paid:false});
+    if (cents > 0 || (month && row.date.startsWith(month+'-') && row.cents>0)) {
+     installments.push({date:row.date,cents:cents>0?cents:row.cents,title:plan.name||debt.name,account:debt.name,kind:'installment',paid:cents<=0});
+    }
    }
   }
  }
@@ -89,7 +123,7 @@ function openCalendar() {
 
 function calendarRow(row, today) {
  const status = row.paid ? 'Paid' : row.date < today ? 'Overdue' : row.date === today ? 'Due today' : 'Upcoming';
- const content = `<span class="calendar-item-text"><strong>${esc(row.title)}</strong><small>${row.kind === 'installment' ? 'Installment · ' + esc(row.account) : row.repeat==='monthly' ? 'Monthly bill' : 'Payment reminder'} · ${status}</small></span><strong class="calendar-item-amount">${visibleMoney(row.cents)}</strong>`;
+ const content = `<span class="calendar-item-text"><strong>${esc(row.title)}</strong><small>${row.kind === 'installment' ? 'Installment · ' + esc(row.account) : row.repeat==='monthly' ? 'Monthly bill' : 'Payment reminder'} · ${status}${row.estimated?' · Estimated':row.kind==='reminder'?' · Confirmed':''}</small></span><strong class="calendar-item-amount">${visibleMoney(row.cents)}</strong>`;
  return row.kind === 'reminder'
   ? `<button class="calendar-item calendar-reminder" type="button" data-calendar-edit="${esc(row.id)}" data-calendar-occurrence="${row.date}" aria-label="Edit payment reminder: ${esc(row.title)}">${content}</button>`
   : `<div class="calendar-item">${content}</div>`;
@@ -105,24 +139,45 @@ function calendarAgendaGroup(title, rows, today) {
  return `<section class="calendar-agenda-group"><h2>${title}</h2>${[...byDate].map(([date,items]) => `<h3>${calendarDateLabel(date)}</h3>${items.map(row => calendarRow(row,today)).join('')}`).join('')}</section>`;
 }
 
+function calendarUpcomingWeek(today) {
+ const until=planDate(today,1,'weekly');
+ const rows=calendarPayments({today,until}).filter(row=>!row.paid && row.date>=today && row.date<until);
+ return {until,rows,cents:rows.reduce((sum,row)=>sum+row.cents,0),estimated:rows.some(row=>row.estimated)};
+}
+
+function calendarWeekCard(today) {
+ const week=calendarUpcomingWeek(today);
+ const dateLabel=date=>new Date(date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
+ return `<section class="calendar-agenda-group calendar-week-card" aria-label="Due in the next 7 days">
+  <div class="calendar-week-total"><h2>Due in the next 7 days</h2><strong>${visibleMoney(week.cents)}</strong></div>
+  ${week.estimated?'<p class="calendar-week-estimate">Total includes estimated amounts.</p>':''}
+  ${week.rows.length?`<ul>${week.rows.slice(0,3).map(r=>`<li><span>${esc(r.title)} <small>· ${dateLabel(r.date)}${r.estimated?' · Est.':''}</small></span><strong>${visibleMoney(r.cents)}</strong></li>`).join('')}</ul>${week.rows.length>3?`<p class="calendar-week-estimate">+${week.rows.length-3} more due this week</p>`:''}`:'<p class="calendar-empty">No unpaid bills due in this window.</p>'}
+ </section>`;
+}
+
 function calendarView() {
  const today = now();
  const selected = calendarDateValid(calendarDate) ? calendarDate : today;
  const month = selected.slice(0,7);
  const payments = calendarPayments({month:calendarMode==='month'?month:null,today});
  const dayCounts = new Map();
- for (const row of payments) if (!row.paid) dayCounts.set(row.date,(dayCounts.get(row.date)||0)+1);
+ for (const row of payments) {
+  const counts=dayCounts.get(row.date)||{due:0,paid:0};
+  counts[row.paid?'paid':'due']++;
+  dayCounts.set(row.date,counts);
+ }
  const {offset,dates} = calendarMonthDays(month);
  const day = payments.filter(row => row.date === selected);
  const waiting = payments.filter(row => !row.paid);
  return `<section class="calendar-page" aria-labelledby="calendar-heading">
   <header class="calendar-header"><p class="eyebrow">PESITO A PESITO</p><h1 id="calendar-heading">Mi Calendario <span aria-hidden="true">✧</span></h1><p>See what’s due, and when.</p></header>
   <div class="calendar-tools"><div class="calendar-modes" role="group" aria-label="Calendar view"><button type="button" data-calendar-action="month" aria-pressed="${calendarMode==='month'}">Month</button><button type="button" data-calendar-action="agenda" aria-pressed="${calendarMode==='agenda'}">Agenda</button></div><button type="button" data-calendar-action="add">＋ Payment</button></div>
+  ${calendarWeekCard(today)}
   ${calendarMode === 'month' ? `<section class="calendar-card" aria-label="Month calendar">
    <div class="calendar-month-head"><button type="button" data-calendar-action="previous" aria-label="Previous month" ${month==='1900-01'?'disabled':''}>‹</button><h2 aria-live="polite">${monthLabel(month)}</h2><button type="button" data-calendar-action="next" aria-label="Next month" ${month==='9999-12'?'disabled':''}>›</button></div>
    <div class="calendar-grid">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d=>`<span class="calendar-weekday">${d}</span>`).join('')}
     ${'<span aria-hidden="true"></span>'.repeat(offset)}
-    ${dates.map(date => {const count=dayCounts.get(date)||0;return `<button type="button" data-calendar-day="${date}" aria-pressed="${date===selected}" ${date===today?'aria-current="date"':''} aria-label="${calendarDateLabel(date)}${count?', '+count+' due':''}"><span>${Number(date.slice(-2))}</span>${count?`<span class="calendar-dot" aria-hidden="true"></span>`:''}</button>`;}).join('')}
+    ${dates.map(date => {const counts=dayCounts.get(date)||{due:0,paid:0};return `<button type="button" data-calendar-day="${date}" aria-pressed="${date===selected}" ${date===today?'aria-current="date"':''} aria-label="${calendarDateLabel(date)}${counts.due?', '+counts.due+' due':''}${counts.paid?', '+counts.paid+' paid':''}"><span>${Number(date.slice(-2))}</span>${counts.due||counts.paid?`<span class="calendar-day-markers" aria-hidden="true">${counts.due?'<span class="calendar-dot"></span>':''}${counts.paid?'<span class="calendar-check">✓</span>':''}</span>`:''}</button>`;}).join('')}
    </div><button type="button" class="calendar-today" data-calendar-action="today">Today</button>
   </section>
   <section class="calendar-agenda-group" aria-label="Payments on selected day"><h2 aria-live="polite">${calendarDateLabel(selected)}</h2>${day.length ? day.map(row=>calendarRow(row,today)).join('') : '<p class="calendar-empty">No payments on this date.</p>'}</section>`
@@ -160,8 +215,10 @@ function openCalendarReminder(row, occurrenceDate) {
   <label class="field"><span>Payment name</span><input name="title" value="${esc(row?.title||'')}" maxlength="80" required></label>
   <label class="field"><span>Due date</span><input type="date" name="date" value="${esc(row?.date||calendarDate||now())}" min="1900-01-01" max="9999-12-31" required></label>`}
   <label class="field"><span>Amount (USD)</span><input name="amount" value="${occurrence?(occurrence.cents/100).toFixed(2):''}" inputmode="decimal" placeholder="0.00" required></label>
+  <label class="calendar-paid"><input type="checkbox" name="estimated" ${occurrence?.estimated?'checked':''}> Estimated amount</label>
+  ${monthly?`<label class="field"><span>Apply amount changes to</span><select name="scope"><option value="one">This bill only</option><option value="future">This bill and later</option></select></label>`:''}
   ${row?`<label class="calendar-paid"><input type="checkbox" name="paid" ${occurrence.paid?'checked':''}> Mark paid in calendar</label>`:'<label class="calendar-paid"><input type="checkbox" name="repeat"> Repeat monthly</label>'}
-  <p class="calendar-help">${monthly?'Changes apply only to this bill. Other months keep their own amounts and paid status.':row?'This is a one-time reminder. No money moves when you save or mark it paid.':'A monthly bill repeats on the same day, or the last day of a shorter month. No money moves.'}</p>
+  <p class="calendar-help">${monthly?'Paid status applies only to this bill. Existing edits and paid bills in other months are kept.':row?'This is a one-time reminder. No money moves when you save or mark it paid.':'A monthly bill repeats on the same day, or the last day of a shorter month. No money moves.'}</p>
   <p class="calendar-form-error" role="alert"></p>
   <div class="calendar-form-footer">${monthly&&(!row.endsOn||occurrence.date<row.endsOn)?'<button type="button" class="line" data-calendar-end>Stop after this bill</button>':!monthly&&row?'<button type="button" class="line" data-calendar-delete>Delete</button>':''}<button type="submit">Save reminder</button></div>
  </form>`;
@@ -186,14 +243,12 @@ function openCalendarReminder(row, occurrenceDate) {
   const fields = new FormData(form);
   const cents=planCents(fields.get('amount'));
   const paid=fields.has('paid');
+  const estimated=fields.has('estimated');
   let entry;
   if (monthly) {
-   const overrides={...row.overrides};
-   if (!paid && cents===row.cents) delete overrides[occurrence.date];
-   else overrides[occurrence.date]={cents,paid};
-   entry={...row,overrides};
+   entry=editMonthlyReminder(row,occurrence.date,{cents,estimated,paid,future:fields.get('scope')==='future'});
   } else {
-   entry={id:row?.id||id(),title:String(fields.get('title')||'').trim(),date:fields.get('date'),cents,paid};
+   entry={id:row?.id||id(),title:String(fields.get('title')||'').trim(),date:fields.get('date'),cents,paid,estimated};
    if (!row && fields.has('repeat')) Object.assign(entry,{repeat:'monthly',overrides:{}});
   }
   if (!validReminderCents(cents)||!validCalendarReminder(entry)) {
